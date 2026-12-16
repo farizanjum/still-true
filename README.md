@@ -14,7 +14,7 @@ I wanted to check that one number without leaving my notes. Obsidian already kno
 
 ## Install on desktop
 
-You need **Obsidian 1.11.4 or newer**, internet access and a TinyFish account. The install ZIP includes the local model. You can skip Node.js, Python and the terminal.
+You need **Obsidian desktop 1.11.4 or newer**, internet access and a TinyFish account. The **72 MB install ZIP** includes the model, tokenizer and runtime (about 108 MB installed). There’s no second download on first use. You can skip Node.js, Python and the terminal.
 
 1. Download **[still-true-1.5.2.zip](https://github.com/farizanjum/still-true/releases/download/1.5.2/still-true-1.5.2.zip)** and unzip it. GitHub's automatic “Source code” archives are for developers and lack the bundled model and runtime.
 2. Open your vault folder in File Explorer or Finder. Open `.obsidian`, then `plugins`. Create `plugins` if missing. To see hidden folders, use **View → Show → Hidden items** on Windows or **Cmd + Shift + .** in Finder.
@@ -45,7 +45,7 @@ Go to **Settings → Still True?** or start a check to see the connection prompt
 
 <img src="docs/connect.png" alt="First check with Connect TinyFish and the API key option" width="730">
 
-Credentials are stored in Obsidian's secret storage. Use **Disconnect** or **Forget key** to switch methods. This removes local access. Revoke a key in TinyFish if it was exposed.
+Credentials entered in the plugin are stored in Obsidian's secret storage. Use **Disconnect** or **Forget key** to switch methods. This removes local access. Revoke a key in TinyFish if it was exposed.
 
 ## Run your first check
 
@@ -68,6 +68,12 @@ Try the [London workshop note](examples/London%20workshop.md) from the video. It
 - Expand **Evidence** and open the source links. Eligible corrections start selected. Untick any you disagree with and click **Apply changes** once. **Keep original** leaves the note alone. If the note changed while you waited, run the check again.
 
 More examples include a [500-word mixed note](examples/Friday%20demo%20night.md), a [developer handoff](examples/Project%20setup.md) and a [travel budget](examples/London%20in%20spring.md). They contain deliberate errors. Live results can change.
+
+## What runs on my computer?
+
+Still True? picks likely facts in the editor. TinyFish then searches the web and reads the pages you need. Back on your computer, rules handle some dates, names and platform lists. For other claims, a small English model called [DeBERTa v3 xsmall](https://huggingface.co/cross-encoder/nli-deberta-v3-xsmall) compares your sentence with excerpts from those pages.
+
+The model scores whether an excerpt supports the sentence, contradicts it or gives too little information. It runs in a background worker with ONNX Runtime Web. The plugin checks the model files against their expected SHA-256 hashes before loading them. If a file is missing or damaged, reinstall the complete ZIP.
 
 ## Privacy, limits and optional Groq
 
