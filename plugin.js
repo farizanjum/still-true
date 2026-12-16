@@ -1,6 +1,6 @@
 'use strict'
 const {Plugin,PluginSettingTab,Setting,Modal,Notice,MarkdownView,requestUrl,setIcon}=require('obsidian')
-const {batchEdits,scanClaims,passagePlan,checkable,passageChoices,ranked,autoCheck,correction,searchQuery,discover,parse,check,block,replacement,states}=require('./core')
+const {sharedReads,protectedReport,editorSelection,batchEdits,scanClaims,passagePlan,checkable,passageChoices,ranked,autoCheck,correction,searchQuery,discover,parse,check,block,replacement,states}=require('./core')
 const {comparePages,modelDir,localDecision,analyze}=require('./local')
 const {connect,stored,account,sessionName}=require('./account')
 const groq=require('./groq')
@@ -138,7 +138,7 @@ class Preferences extends PluginSettingTab {
     if(this.owner.key()) root.createEl('p',{text:'Optional TinyAgent checks also send the claim and can use paid credits.'})
     new Setting(root).setName('Quick check for this session').setDesc('Skip the search preview for eligible single claims. Keep this off for private notes.').addToggle(t=>t.setValue(!!this.owner.quick).onChange(v=>{this.owner.quick=v}))
     new Setting(root).setName('Optional Groq assistance').setHeading()
-    root.createEl('p',{text:'Auto uses Groq only for unresolved claims with TinyFish source excerpts. Choose Local in the preview to skip Groq. Usage limits apply. Model · '+groq.model})
+    root.createEl('p',{text:'Auto can review uncertain TinyFish evidence. Refine with Groq optionally screens selected sentences before search. Choose Local in the preview to skip Groq. Usage limits apply. Model · '+groq.model})
     const storage=this.app.secretStorage
     if(storage?.getSecret(groq.secret)){
       button(root,'Forget Groq key',()=>{storage.setSecret(groq.secret,'');this.display()})
@@ -209,7 +209,7 @@ function inlineChange(parent,before,after){
     parent.append(' ')
     parent.createSpan({cls:'st-fixed',text:next})
   }
-  if(a.length===b.length){
+  if(a.length===b.length&&!a.some((v,i)=>v!==b[i]&&i>1&&a[i-2]!==b[i-2])){
     a.forEach((v,i)=>v===b[i]?parent.append(v):pair(v,b[i]))
     return
   }
@@ -315,7 +315,7 @@ class CheckWindow extends Modal {
     if(!key)return undefined
     return (claim,docs,signal,verify)=>groq.review(claim,docs,key,signal,verify,undefined,onSend)
   }
-  mode(parent){
+  mode(parent,onChange){
     const available=!!this.owner.groqKey()
     if(!available){this.hybrid=false;return}
     if(this.hybrid===undefined)this.hybrid=this.owner.autoReview!==false
@@ -325,9 +325,9 @@ class CheckWindow extends Modal {
     const set=auto=>{
       this.hybrid=this.owner.autoReview=auto
       smart.setAttribute('aria-pressed',String(auto));local.setAttribute('aria-pressed',String(!auto))
-      info.setText(auto?'TinyFish first. Only unclear claims and source excerpts go to Groq.':'TinyFish finds sources. Your device compares them. Groq is off.')
+      info.setText(auto?'Groq can review unclear results.':'TinyFish finds sources. Your device compares them. Groq is off.')
     }
-    const smart=button(group,'Auto',()=>set(true)),local=button(group,'Local',()=>set(false))
+    const smart=button(group,'Auto',()=>{set(true);onChange?.()}),local=button(group,'Local',()=>{set(false);onChange?.()})
     set(this.hybrid)
   }
   pickFacts(items){
@@ -336,14 +336,15 @@ class CheckWindow extends Modal {
     const {claims,skipped,overflow}=passagePlan(items)
     const picked=new Set(local?claims:claims.slice(0,1))
     const heading=claims.length?claims.length+(claims.length===1?' likely fact':' likely facts'):'No clear facts found'
-    this.top.createEl('h2',{text:heading})
-    const caption=(claims.length+skipped.length)+' scanned on this device. '+skipped.length+' skipped.'
-    this.top.createDiv({cls:'st-caption',text:caption+(overflow?' '+overflow+' more outside this preview. Select a smaller section to see them.':'')+
+    const title=this.top.createEl('h2',{text:heading})
+    const caption=items.length+' scanned locally. '+(items.length-claims.length)+' skipped.'
+    this.top.createDiv({cls:'st-caption',text:caption+(overflow?' '+overflow+' outside this preview. Choose a smaller section to see them.':'')+
       (local?'':' Choose one sentence at a time. Connect TinyFish and install the full plugin to check several.')})
     const tools=this.body.createDiv('st-pick-tools')
     const list=this.body.createDiv('st-candidates')
     const controls=new Map()
-    let showSkipped
+    const manual=new Set()
+    let showSkipped,refine,status
     const render=item=>{
       const row=list.createEl('label')
       const cb=row.createEl('input',{type:'checkbox'})
@@ -351,9 +352,10 @@ class CheckWindow extends Modal {
       controls.set(item,cb)
       const info=row.createDiv()
       info.createSpan({text:item.text})
-      if(item.sensitive)info.createDiv({cls:'st-caption',text:'May contain private information. Check separately.'})
+      if(item.reason)info.createDiv({cls:'st-caption',text:item.reason})
       cb.disabled=item.sensitive
       cb.onchange=()=>{
+        manual.add(item)
         if(!cb.checked)picked.delete(item)
         else {
           if(!local){for(const old of picked)controls.get(old).checked=false;picked.clear()}
@@ -381,7 +383,40 @@ class CheckWindow extends Modal {
       showSkipped=button(tools,'Show skipped ('+skipped.length+')',toggle)
       if(!claims.length)list.createDiv({cls:'st-caption',text:'No searches planned. Open the skipped sentences to add a fact manually.'})
     }
-    if(local&&items.length)this.mode(this.body)
+    if(local&&items.length)this.mode(this.body,()=>refresh())
+    const eligible=()=>groq.borderline([...picked].filter(item=>!manual.has(item)))
+    if(local&&this.owner.groqKey()&&eligible().length){
+      refine=button(tools,'Refine with Groq',async()=>{
+        const candidates=eligible()
+        if(!candidates.length||!this.hybrid||refine.disabled)return
+        const ctrl=this.abort=new AbortController()
+        refine.disabled=true
+        const timeout=setTimeout(()=>ctrl.abort(),12000)
+        status.setText('Sorting '+candidates.length+' sentences. You can continue with your selection.')
+        try{
+          const keep=await groq.refine(candidates,this.owner.groqKey(),ctrl.signal)
+          if(!this.hybrid||this.closed||this.abort!==ctrl||ctrl.signal.aborted)return
+          let removed=0
+          for(const item of candidates){
+            if(!keep.has(item)&&!manual.has(item)&&picked.delete(item)){
+              controls.get(item).checked=false
+              removed++
+            }
+          }
+          title.setText(picked.size+' selected')
+          status.setText(removed?'Groq unchecked '+removed+'. Tick any you want to keep.':'Groq kept your selection.')
+          refine.remove()
+          refine=null
+          refresh()
+        }catch(e){
+          if(!this.closed&&this.abort===ctrl)status.setText('Selection unchanged. '+(ctrl.signal.aborted?'Groq timed out.':e.message))
+        }finally{
+          clearTimeout(timeout)
+          if(refine)refine.disabled=false
+        }
+      })
+      status=this.body.createDiv('st-caption')
+    }
     if(!items.length)list.createDiv({cls:'st-caption',text:'Try selecting plain sentences under 500 characters, outside code or tables.'})
     const summary=this.body.createDiv({cls:'st-caption',attr:{role:'status'}})
     const actions=this.body.createDiv('st-actions')
@@ -398,11 +433,18 @@ class CheckWindow extends Modal {
       this.prepare(true)
     },true)
     const refresh=()=>{
+      if(refine){
+        const size=eligible().length
+        refine.hidden=!this.hybrid||!size
+        if(!this.hybrid&&refine.disabled){this.abort?.abort();this.abort=null}
+        if(!refine.disabled||!this.hybrid)status.setText(refine.hidden?'':'Refine sends '+size+' borderline selections to Groq before search.')
+      }
       const count=picked.size
+      if(manual.size)title.setText(count+' selected')
       go.setText(count>1?'Check '+count+' facts':'Continue')
       go.disabled=!count
       const requests=[...picked].filter(i=>!i.input.url).length
-      const pages=[...picked].reduce((n,i)=>n+(i.input.url?1:3),0)
+      const pages=[...picked].reduce((n,i)=>n+(i.input.repo?0:i.input.url?1:3),0)+new Set([...picked].filter(i=>i.input.repo).map(i=>i.input.url)).size
       summary.setText(count>1?'TinyFish · Up to '+requests+' searches and '+pages+' page reads. Usage limits apply.':
           count?'Review the search or source on the next screen.':'No facts selected.')
     }
@@ -417,6 +459,7 @@ class CheckWindow extends Modal {
     this.top.empty();this.body.empty()
     this.top.createEl('h2',{text:'Checking '+items.length+' facts'})
     const draw=water(this.body,items.length)
+    const reuse=sharedReads()
     let done=0
     const activity=text=>{if(!this.closed&&!signal.aborted)draw(done,text,done+' / '+items.length)}
     activity('Finding sources with TinyFish')
@@ -426,14 +469,14 @@ class CheckWindow extends Modal {
       draw(done,'Finishing current checks…',done+' / '+items.length)
     })
     try{
-      const answers=await scanClaims(items,async({claim,url,query})=>{
-        const request=this.owner.request(this.abort.signal)
+      const answers=await scanClaims(items,async({claim,url,query,context,repo})=>{
+        const request=reuse(this.owner.request(this.abort.signal))
         activity(url?'Reading the linked page':'Finding sources with TinyFish')
-        const hits=url?[{url}]:ranked(await discover(query||searchQuery(claim),request),claim)
+        const hits=url?[{url}]:ranked(await discover(query||searchQuery(claim,context),request),claim)
         if(signal.aborted)throw Error('Check stopped.')
         activity('Reading live pages')
         return autoCheck(hits,claim,request,compare,stage=>activity(stage==='agent'?'Comparing evidence locally':'Verifying the quote'),signal,
-          this.reviewer(()=>activity('Checking TinyFish evidence with Groq')))
+          this.reviewer(()=>activity('Checking TinyFish evidence with Groq')),repo?{repo}:context)
       },signal,(count,total,state)=>{
         draw.record(done,count,state)
         done=count
@@ -465,7 +508,9 @@ class CheckWindow extends Modal {
     const status=[(rows.length-failed)+' of '+total+' checked']
     if(failed)status.push(failed+' failed')
     if(unresolved)status.push(unresolved+' to review')
-    if(!lines)status.push('Read-only view')
+    if(/^\s*>/m.test(this.original))status.push('Blockquotes skipped')
+    if(/\b(?:before|after) (?:the )?launch.{0,32}posted:/i.test(this.original))status.push('Post timing unverified')
+    if(!lines)status.push('Open editing view and select plain text to apply changes.')
     if(total>rows.length)status.push((total-rows.length)+' stopped')
     this.top.createDiv({cls:'st-caption',text:status.join(' · ')})
     if(!rows.length)this.top.createDiv({cls:'st-caption',text:'Stopped before any checks finished. Your note is unchanged.'})
@@ -508,6 +553,7 @@ class CheckWindow extends Modal {
         if(error){card.createDiv({cls:'st-caption',text:error});continue}
         card.createDiv({cls:'st-caption',text:result.answer||states[result.verdict]})
       }
+      if(edit&&result.historical)card.createDiv({cls:'st-caption',text:result.answer})
       const meta=card.createDiv('st-meta')
       const link=meta.createEl('a',{text:new URL(result.url).hostname.replace(/^www\./,''),href:result.url,attr:{target:'_blank',rel:'noopener noreferrer'}})
       setIcon(link.createSpan(),'arrow-up-right')
@@ -516,10 +562,14 @@ class CheckWindow extends Modal {
       if(result.quote){
         const details=card.createEl('details')
         details.createEl('summary',{text:'Evidence'})
-        if(edit&&result.answer)details.createDiv({text:result.answer})
+        if(edit&&result.answer&&!result.historical)details.createDiv({text:result.answer})
         details.createDiv({text:'“'+result.quote+'”'})
+        if(result.current){
+          details.createEl('a',{text:'Current leadership',href:result.current.url,attr:{target:'_blank',rel:'noopener noreferrer'}})
+          details.createDiv({text:result.current.quote})
+        }
         details.open=!edit&&result.verdict==='changed'
-      }else card.createDiv({cls:'st-caption',text:result.conflict?'Sources disagree. No edit proposed.':'No decisive passage. Try another source.'})
+      }else if(!result.answer)card.createDiv({cls:'st-caption',text:result.conflict?'Sources disagree. No edit proposed.':'No decisive passage. Try another source.'})
     }
     if(edits>1){
       const all=button(actions,'Clear all',()=>{
@@ -533,7 +583,7 @@ class CheckWindow extends Modal {
       all.addEventListener('click',sync)
     }
     refresh()
-    apply.hidden=!edits
+    if(!edits)apply.remove()
   }
 
   prepare(focused=false){
@@ -544,6 +594,7 @@ class CheckWindow extends Modal {
     }
     try{this.input=parse(this.raw)}
     catch(e){return this.edit(e.message)}
+    if(protectedReport(this.input.claim))return this.edit('Kept local. General security guidance cannot verify a particular incident. Check the incident report and leave out credentials.')
     this.direct=this.input.url
     this.query=this.selectedQuery||searchQuery(this.input.claim)
     this.selectedQuery=null
@@ -662,10 +713,10 @@ class CheckWindow extends Modal {
   confirm(){
     const box=this.body,folder=modelDir(this.owner)
     if(folder)this.mode(box)
-    box.createDiv({cls:'st-caption',text:folder?'TinyFetch reads the link.'+(this.owner.key()?' TinyAgent sends the claim and URL and uses agent credits.':''):'TinyFetch reads the link. TinyAgent receives the claim and URL. Charges may apply.'})
+    box.createDiv({cls:'st-caption',text:this.input.repo?'TinyFetch reads this public GitHub field. No GitHub account required.':folder?'TinyFetch reads the link.'+(this.owner.key()?' TinyAgent sends the claim and URL and uses agent credits.':''):'TinyFetch reads the link. TinyAgent receives the claim and URL. Charges may apply.'})
     const row=box.createDiv('st-actions')
     button(row,this.direct?'Cancel':'Back',()=>this.direct?this.close():this.choose())
-    if(folder&&this.owner.key())button(row,'Use TinyAgent',()=>this.run())
+    if(folder&&this.owner.key()&&!this.input.repo)button(row,'Use TinyAgent',()=>this.run())
     const go=button(row,folder?'Check source':'Use TinyAgent',()=>this.run(folder),true)
     go.focus()
   }
@@ -717,7 +768,7 @@ class CheckWindow extends Modal {
     if(result.answer)card.createDiv({cls:'st-proposed',text:result.answer})
     if(!update&&result.verdict==='changed')card.createDiv({cls:'st-caption',text:'Review the quote. A precise edit would need more evidence.'})
     if(result.quote)reveal(card,claim,result.quote)
-    else card.createDiv({cls:'st-quote',text:result.conflict?'The evidence conflicts. Check the sources before changing your note.':result.platforms?'I couldn’t verify which platforms this product supports. Try another source or check one platform at a time.':'No decisive passage found. Try another page or review the source yourself.'})
+    else if(!result.answer)card.createDiv({cls:'st-quote',text:result.conflict?'The evidence conflicts. Check the sources before changing your note.':result.platforms?'I couldn’t verify which platforms this product supports. Try another source or check one platform at a time.':'No decisive passage found. Try another page or review the source yourself.'})
     card.createDiv({cls:'st-caption',text:(result.read?result.read+(result.read===1?' page read':' pages read')+'   ·   ':'')+(result.groq?'TinyFish + Groq':result.local?'TinyFish + local':'TinyAgent')+'   ·   '+date})
     if(result.warning)card.createDiv({cls:'st-caption',text:result.warning})
     if(result.id)card.title='TinyFish run '+result.id
@@ -777,15 +828,7 @@ module.exports=class StillTrue extends Plugin{
       const from=ed.getCursor('from'),end=ed.getCursor('to')
       const line=raw&&end.ch===0&&end.line>from.line?end.line-1:end.line
       const lines=ed.getValue().split('\n')
-      const fenced=lines.slice(0,line+1).filter(l=>/^\s*(?:\x60{3}|~~~)/.test(l)).length%2
-      const inside=lines.slice(0,from.line).filter(l=>/^\s*(?:\x60{3}|~~~)/.test(l)).length%2
-      const unsafe=fenced||inside||/^\s*(?:>|\|)/.test(lines[line])||lines[0]==='---'&&!lines.slice(1,from.line+1).includes('---')
-      const chosen=raw.trim()||ed.getLine(line)
-      const start=raw.trim()?from.ch+raw.indexOf(chosen):0
-      const rawPrefix=raw.slice(0,Math.max(0,raw.indexOf(chosen)))
-      const skip=rawPrefix.split('\n').length-1
-      const range={base:from.line+skip,start:skip?rawPrefix.split('\n').at(-1).length:start,end:start+chosen.length}
-      return {raw:chosen,line:unsafe?null:line,selected:!!raw.trim(),range}
+      return editorSelection(lines,from,line,raw)
     }
     const launch=(view=active(),pick=selection(view))=>{
       hide()

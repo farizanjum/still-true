@@ -26,9 +26,15 @@ For installation and first use, see the [README](README.md).
 6. Model-based support or contradiction requires a score of at least 0.92. The quote must match the fetched text. Opposing verdicts across pages, missing evidence or low scores produce **Needs review**. Numbers, negatives, historical statements, non-English text, blocked pages and stale sources can lead to errors.
 7. A correction changes an isolated value in the original claim. Preserve formatting and punctuation. Require exclusive evidence for a platform swap. When several versions are listed, use the first explicitly supported example for a matching single-version statement. Still True? checks the note snapshot before editing. Rechecking can replace a generated evidence block. Keep your own writing outside it.
 
+## Narrow checks
+
+- Public GitHub metadata and Obsidian manifest checks build the TinyFetch URL from a validated owner and repository. The plugin rejects redirects and mismatched metadata and reuses identical reads within one batch.
+- Searches for current leadership and launch dates omit the disputed name or date. Adjacent selected sentences can share company context. A current team card alone cannot identify the subject of a historical launch. A founding year alone cannot establish the start of a career.
+- A mixed selection ending in a quote can still update earlier prose in editing view. The checker skips Markdown blockquotes. It keeps likely credential descriptions local and filters general advice from evidence for past incidents.
+
 ## Optional language model
 
-`groq.js` calls the Groq chat endpoint using `openai/gpt-oss-120b` with a strict JSON schema. No model-supplied URL or editor offset is used. There is no cloud claim extraction pass. Review sends the claim and up to seven excerpts per page with domain names. An answer can be displayed for questions. The editor never inserts a Groq rewrite or a source sentence as the correction. Conflicts stay unresolved. Generated summaries can still misinterpret evidence.
+`groq.js` calls the Groq chat endpoint using `openai/gpt-oss-120b` with a strict JSON schema. No model-supplied URL or editor offset is used. The initial selection stays local. Choosing **Refine with Groq** sends up to 24 eligible selected sentences before search and accepts only indices to uncheck. It excludes manually toggled rows, sensitive patterns, URLs and structured fields. No full document or surrounding context is attached. Malformed indices and timeouts leave the original selection in place. Review sends the claim and up to seven excerpts per page with domain names. An answer can be displayed for questions. The editor never inserts a Groq rewrite or a source sentence as the correction. Conflicts stay unresolved. Generated summaries can still misinterpret evidence.
 
 Auto starts enabled on preview screens if a Groq key is available. Local, quick checks without a preview and explicit TinyAgent runs do not send anything to Groq. Changing modes carries over to later previews until unload. The environment variable or Obsidian SecretStorage supplies the optional key. Forgetting a stored key does not unset a system environment variable.
 
@@ -43,7 +49,7 @@ npm run build
 npm run verify
 ```
 
-The first build downloads the pinned tokenizer and weights from Hugging Face and ONNX Runtime notices from GitHub. It verifies SHA-256 digests and caches the downloads in `.cache/`. The runtime and model are verified again before comparison. The build produces `dist/still-true-1.5.2.zip`. Distribute this ZIP separately from the source. No API key is required to build or run the fixture tests.
+The first build downloads the pinned tokenizer and weights from Hugging Face and ONNX Runtime notices from GitHub. It verifies SHA-256 digests and caches the downloads in `.cache/`. The runtime and model are verified again before comparison. The build produces `dist/still-true-1.5.3.zip`. Distribute this ZIP separately from the source. No API key is required to build or run the fixture tests.
 
 The ZIP has one folder called `still-true`.
 

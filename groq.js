@@ -63,4 +63,22 @@ async function review(claim,docs,key,signal,fullPassage,call=ask,onSend){
   // Only local rules can build edits from the verified evidence.
   return {verdict:result.verdict,url:row.url,quote:row.quote,groq:true,answer:question?(safe?summary:row.quote):''}
 }
-module.exports={model,secret,review,sensitive}
+// Optional pre-search triage never receives hidden note context. The model
+// can only remove ids from the already selected, bounded set of candidates.
+function borderline(items){
+ return items.filter(i=>i.likely&&!i.structured&&!i.sensitive&&!i.input.url&&
+   !sensitive(i.text)&&!/\b(?:we|my|our|i|you|your|passwords?|secrets?|tokens?|api[ _-]?keys?)\b/i.test(i.text)&&
+   !/[\[\]{}<>]|(?:\+?\d[ .-]?){8}/.test(i.text)&&i.text.length<=340&&
+   !/^(?:who|when|how|what|where|why|which)\b.*\?$/i.test(i.text)&&
+   !/\b(?:costs?|supports?|requires?)\s+(?:[A-Za-z]+ )?[$£€₹¥]?\d/i.test(i.text)).slice(0,24)
+}
+async function refine(items,key,signal,call=ask){
+ if(!items.length||!key||borderline(items).length!==items.length)throw Error('Invalid selection.')
+ const schema=object({skip:{type:'array',items:{type:'integer'}}})
+ const data=items.map((item,id)=>({id,text:item.input.claim}))
+ const result=await call(key,'Choose which sentences to SKIP before searching. Return only skip IDs. Skip personal plans, vague pronouns without a named subject, opinions, instructions, speculation, or claims with no externally identifiable subject. Keep concrete checkable claims, including false ones, attributed events, dates, organizations, and product details. Do not answer or correct them. When uncertain keep the claim.',data,schema,signal)
+ signal?.throwIfAborted()
+ if(!Array.isArray(result?.skip)||!result.skip.every(i=>Number.isInteger(i)&&i>=0&&i<items.length))throw Error('Invalid selection response.')
+ return new Set(items.filter((_,i)=>!result.skip.includes(i)))
+}
+module.exports={borderline,refine,model,secret,review,sensitive}

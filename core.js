@@ -1,6 +1,9 @@
 'use strict'
 const {platformClaim,platformEvidence,platformEdit}=require('./availability')
 const facts=require('./facts')
+const bio=require('./biography')
+const repository=require('./repository')
+const {protectedReport,relevant,manual,classify}=require('./triage')
 const states = {changed:'Source disagrees',supported:'Still supported',answered:'Answer found',unclear:'Needs review'}
 const endpoints = {agent:'https://agent.tinyfish.ai/v1/automation/run-async',fetch:'https://api.fetch.tinyfish.ai'}
 function parse(line) {
@@ -14,7 +17,9 @@ function parse(line) {
   if(!links.length && /(?:[a-z]+:\/\/|mailto:|\[.*\]\()/i.test(line))throw Error('Select text without the private or incomplete link.')
   claim=claim.replace(/^\s*(?:#+ |[-*+] (?:\[[xX ]\] )?|\d+[.)] )?/,'').replace(/\s*(?:\s+[—–|-]\s*|[([]\s*[)\]]|(?:source|ref):)\s*$/i,'').replace(/\s+/g,' ').trim()
   if(claim.length<1||claim.length>500)throw Error('Select one claim up to 500 characters.')
-  return {url:links.length?publicURL(links[0]):null,claim}
+  const url=links.length?publicURL(links[0]):null
+  const repo=repository.resolve(claim,url)
+  return repo?{claim,url:repo.target,repo}:{url,claim}
 }
 function publicURL(raw){
   const u=new URL(raw)
@@ -27,7 +32,9 @@ function publicURL(raw){
   if(u.protocol!=='https:'||u.username||u.password||!u.hostname.includes('.')||/(?:^|\.)(localhost|internal|local|lan|home|test|invalid)$|^[\d.]+$/i.test(u.hostname)||u.port||u.hostname.endsWith(".")||u.href.length>2000)throw Error('Choose a public HTTPS page without credentials or a custom port.')
   return u.href
 }
-function searchQuery(claim){
+function searchQuery(claim,context){
+  const profile=bio.parse(claim)
+  if(profile)return bio.query(profile,context)
   const f=facts.fact(claim)
   if(f)return facts.query(f)
   const terms=claim.replace(/^(?:and also|also|plus|and|but)\s+/i,'').replace(/[$£€₹¥]\s*\d[\d.,]*/gu,' ').replace(/[.!?]+$/,'').replace(/\s+/gu,' ').trim()
@@ -125,24 +132,29 @@ async function waitForRun(id,request,signal,pause=ms=>new Promise(r=>setTimeout(
   }
 }
 async function check(input,post,onProgress=()=>{},signal,pause,local,review){
+  if(protectedReport(input.claim))return manual(input.url)
   if(!input.url)throw Error('Choose a source first.')
   const page=await post(endpoints.fetch,{urls:[input.url],format:'markdown',ttl:0,per_url_timeout_ms:20000})
   if(!page?.results?.[0]?.text)throw Error('Could not read the citation. Try a public source without a login.')
+  if(input.repo)return repository.evaluate(input.repo,page.results[0])
   const url=destination(page.results[0],input.url)
   onProgress('agent')
   if(signal?.aborted)throw Error('Check stopped.')
   if(local){
+    const profile=bio.parse(input.claim)
+    if(profile)return bio.evaluate(profile,[{...page.results[0],url}],fullPassage)
     const platforms=platformClaim(input.claim)
     const f=facts.fact(input.claim)
     const data=f?facts.evidence(f,page.results[0]):platforms?platformEvidence(platforms,page.results[0]):isQuestion(input.claim)?{}:await local(input.claim,page.results[0].text)
     onProgress('quote')
-    const base={...checkedPrediction(data,page.results[0],f),url,local:true,conflict:!!data.conflict,platforms:!!platforms}
+    const base={...checkedPrediction(relevant(input.claim,data?.quote)?data:null,page.results[0],f),url,local:true,conflict:!!data.conflict,platforms:!!platforms}
     return secondLook(base,input.claim,[{...page.results[0],url}],review,signal)
   }
   const ticket=await post(endpoints.agent,payload(input))
   const agent=await waitForRun(ticket.run_id,post,signal,pause)
   onProgress('quote')
-  return verify(agent,page,input.url)
+  const result=verify(agent,page,input.url)
+  return relevant(input.claim,result.quote)?result:{verdict:'unclear',quote:''}
 }
 const escapeMd=s=>s.replace(/([\\*_[\]<>|#~^$`!])/g,'\\$1').replaceAll('://',':&#47;&#47;')
 const head='> [!'
@@ -162,9 +174,11 @@ function replacement(lines,n,value){
 function ranked(items,claim){
   const f=facts.fact(claim)
   const tokens=[...new Set((claim.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(t=>!['the','and','this','with','can','for','are','from','that'].includes(t)))]
+  const profile=bio.parse(claim)
   return items.map((item,i)=>{
     const {hostname:h,pathname:p}=new URL(item.url)
     let score=10-i
+    if(profile)score+=bio.rank(profile,item)
     if(f){
       const slug=p.toLowerCase().replace(/[-_/]+/g,' ')
       if(slug.includes(f.subject.toLowerCase()))score+=5
@@ -193,11 +207,12 @@ async function secondLook(base,claim,docs,review,signal){
   try{
     const r=await review(claim,docs,signal,fullPassage)
     const page=r&&docs.find(d=>d.url===r.url)
-    if(signal?.aborted||!page||!r.quote||!fullPassage(page.text,r.quote))return base
+    if(signal?.aborted||!page||!r.quote||!relevant(claim,r.quote)||!fullPassage(page.text,r.quote))return base
     return {...r,read:base.read,local:false,groq:true}
   }catch(e){return {...base,warning:e.message}}
 }
-async function autoCheck(items,claim,request,compare,progress,signal,review){
+async function autoCheck(items,claim,request,compare,progress,signal,review,context){
+  if(protectedReport(claim))return manual(items[0]?.url)
   const urls=items.slice(0,3).map(i=>publicURL(i.url))
   if(!urls.length||signal?.aborted)throw Error('No sources to check.')
   const page=await request(endpoints.fetch,{urls,format:'markdown',ttl:0,per_url_timeout_ms:20000})
@@ -212,12 +227,18 @@ async function autoCheck(items,claim,request,compare,progress,signal,review){
   }
   if(!docs.length)throw Error('No readable page was returned. Try another source.')
   progress('agent')
+  if(context?.repo)return repository.evaluate(context.repo,docs[0])
+  const profile=bio.parse(claim)
+  if(profile){
+    progress('quote')
+    return bio.evaluate(profile,docs,fullPassage,context)
+  }
   const platforms=platformClaim(claim)
   const f=facts.fact(claim)
   const predictions=f?docs.map(d=>facts.evidence(f,d)):platforms?docs.map(d=>platformEvidence(platforms,d)):isQuestion(claim)?docs.map(()=>({})):await compare(claim,docs.map(d=>d.text))
   if(signal?.aborted)throw Error('Check stopped.')
   progress('quote')
-  const matches=docs.map((d,i)=>({...checkedPrediction(predictions[i],d,f),url:d.url,local:true})).filter(r=>r.quote)
+  const matches=docs.map((d,i)=>({...checkedPrediction(predictions[i],d,f),url:d.url,local:true})).filter(r=>r.quote&&relevant(claim,r.quote))
   const proposed=new Set(matches.map(r=>proposal(claim,r)).filter(Boolean).map(t=>t.toLowerCase().replace(/\s+/g,' ')))
   const conflict=proposed.size>1||predictions.some(p=>p?.conflict)||new Set(matches.map(x=>x.key||x.verdict)).size>1
   const answer=conflict||!matches.length?{verdict:'unclear',quote:'',url:docs[0].url,local:true}:matches[0]
@@ -228,6 +249,9 @@ async function autoCheck(items,claim,request,compare,progress,signal,review){
 function proposal(claim,result){
   const q=result.quote
   if(result.verdict!=='changed'||!q||result.conflict||q===claim||q.length>420||isQuestion(claim))return null
+  if(!relevant(claim,q))return null
+  if(result.kind==='repository')return repository.patch(claim,result)
+  if(result.kind)return bio.patch(claim,result)
   if(/[\n\r\[\]<>|*~\\\x60]|:\/\//.test(q)||/^[#>=+-]|^[0-9]+[.)]\s/.test(q))return null
   if(/[?!]$/.test(q)||!/[a-z]/i.test(claim))return null
   if(result.structured)return facts.patch(claim,result)
@@ -237,9 +261,9 @@ function proposal(claim,result){
   const old=claim.match(money)||[],fresh=q.match(money)||[]
   // Fees on the same page may refer to different products. Require a
   // common subject or the same sentence with only the amount changed.
-  const terms=t=>t.toLowerCase().replace(money,'').match(/[\p{L}\d]{3,}/gu)?.filter(w=>!/^(?:the|and|for|its|are|this|that|costs?|price|fee|from|per|with|each|now|currently|will|has|have|was|you|your|only|paid|pay|online|apply)$/.test(w))||[]
+  const terms=t=>t.toLowerCase().replace(money,'').match(/[\p{L}\d]{3,}/gu)?.filter(w=>!/^(?:the|and|for|its|are|this|that|costs?|price|fee|from|per|with|each|now|currently|will|has|have|was|you|your|only|paid|pay|plan|service|product|subscription|online|apply)$/.test(w))||[]
   const feeFrame=t=>t.replace(money,'@').replace(/[.!]$/,'').toLowerCase()
-  if(old.length&&fresh.length&&feeFrame(claim)!==feeFrame(q)&&!terms(claim).some(w=>terms(q).includes(w)))return null
+  if(old.length&&fresh.length&&feeFrame(claim)!==feeFrame(q)&&(!terms(claim).some(w=>terms(q).includes(w))||terms(claim).some(w=>!terms(q).includes(w))))return null
   if(old.length===1&&fresh.length===1&&old[0][0]===fresh[0][0]&&old[0]!==fresh[0]&&
      /\b(?:costs?|fee|price)\b/i.test(q)&&/\b(?:costs?|fee|price)\b/i.test(claim)&&
      !/\d|\b(?:up to|from|between|before|after|except|not|only|unless|if|per|maximum|minimum|plus|excluding|including|until|since)\b/i.test(q.replace(money,''))&&
@@ -286,6 +310,18 @@ function correction(lines,n,range,original,claim,result,date){
 // Intl.Segmenter often treats a lowercase sentence after a period as a
 // continuation. Split independent clauses, keeping exact editor offsets.
 function* segments(row,split) {
+  // A missing period between two dated sentences must not merge their years.
+  for(const part of initialSegments(row,split)){
+    let start=0
+    for(const m of part.segment.matchAll(/\b(?:19|20)\d{2}\s+(?=In (?:[A-Z][a-z]+ )?(?:19|20)\d{2},? \p{L})/gu)){
+      const boundary=m.index+4
+      yield {segment:part.segment.slice(start,boundary),index:part.index+start}
+      start=boundary
+    }
+    yield {segment:part.segment.slice(start),index:part.index+start}
+  }
+}
+function* initialSegments(row,split) {
   if (/https?:\/\//i.test(row)||platformClaim(row)) {
     yield {segment:row,index:0}
     return
@@ -307,10 +343,10 @@ function* segments(row,split) {
 // Prefer explicit predicates over bare numbers, bullet counts or first-person plans.
 function checkable(claim){
   const s=claim.trim().replace(/^(?:and also|and|also|but|plus|then|next|finally|first)[, ]+/i,'')
-  if(!s||/^(?:i|i'm|i’ll|i’d|we|we're|we’ll|we’d|my|our|you|your|let['’]s|if|maybe|perhaps|hopefully|reminder|todo|note to self|to do|don['’]t|do not)\b/i.test(s)||
+  if(!s||protectedReport(s)||/^(?:i|i'm|i’ll|i’d|we|we're|we’ll|we’d|my|our|you|your|let['’]s|if|maybe|perhaps|hopefully|reminder|todo|note to self|to do|don['’]t|do not)\b/i.test(s)||
     /^(?:(?:only |always |never )?(?:use|try|keep|check|run|take)|return|import|export|delete|remind|tell|ask|pick|bring|leave|remember|please|make|write|look|find|schedule|send|email|call|book|plan|prepare|buy|order|pack|pay|budget|meet|visit|add|remove|set|open|close|read|review|avoid|ensure|give|put|turn|collect|show|explain|print|save|share|confirm|compare|test|install|update|start|finish|download)\s+(?!is\b|was\b|has\b|supports\b|costs\b)/i.test(s)||
     /\b(?:i|we|you)\s+(?:think|believe|feel|want|need|should|prefer|plan|hope|expect)\b|\b(?:in my opinion|my favou?rite|so cool|the best|the worst|awesome|boring|amazing|overrated|beautiful|probably|might|could|should)\b/i.test(s))return false
-  if(facts.fact(s)||platformClaim(s))return true
+  if(repository.resolve(s)||bio.parse(s)||facts.fact(s)||platformClaim(s))return true
   if(/\b(?:i['’]m|we['’]re|i['’]ll|we['’]ll|my|our|your)\b/i.test(s))return false
   if(/\b(?:plan|goal|agenda|idea|intention|priority|task|meeting|appointment|deadline|birthday|lunch|dinner|our team|my team|the team|the host|the supplier)\b/i.test(s)&&
     !/\b(?:price|subscription|costs?|charges?|supports?|requires?|includes?|expires?|offers?)\b|[$£€₹¥]\s*\d/i.test(s))return false
@@ -352,10 +388,17 @@ function passageChoices(raw,base=0,offset=0){
       const score=(/\d/.test(text)?3:0)+(/[$£€₹¥]\s*\d|\b\d+\.\d+\b/.test(text)?5:0)+
          (/\b(?:supports?|costs?|requires?|allows?|provides?|is|are|has|have|runs?|expires?)\b/i.test(text)?3:0)+
          (input.url?2:0)-(/^(?:I |We |My |Our |If |Check |Keep |Use |Try )/i.test(text)?5:0)
-      const sensitive=/@|(?:api[ _-]?key|password|secret|bearer|access[ _-]?token|private[ _-]?key)\b|(?:[A-Za-z0-9_+-]{32,})|\d{7,}|(?:https?:\/\/[^\s]*[?#])|\[\[|\x60/i.test(text)
-      const likely=!sensitive&&checkable(input.claim)
+      const sensitive=protectedReport(text)||/@|(?:api[ _-]?key|password|secret|bearer|access[ _-]?token|private[ _-]?key)\b|(?:[A-Za-z0-9_+-]{32,})|\d{7,}|(?:https?:\/\/[^\s]*[?#])|\[\[|\x60/i.test(text)
+      const likely=!sensitive&&(!!input.repo||checkable(input.claim))
       list.push({text,input,line:base+i,start,end:start+text.length,score,sensitive,likely})
     }
+  }
+  for(const row of list){
+    const s=row.input.claim
+    row.structured=!!(row.input.repo||bio.parse(s)||facts.fact(s)||platformClaim(s))
+    row.reason=classify(row,row.structured,list.length>36)
+    row.likely=!row.reason
+    if(row.structured)row.score+=12
   }
   return list.sort((a,b)=>b.score-a.score)
 }
@@ -363,9 +406,9 @@ function passageChoices(raw,base=0,offset=0){
 // Identical claims can share evidence, but every occurrence has its own
 // checkbox and source offset. Two requests at a time bound memory and load.
 async function scanClaims(items,checkOne,signal,progress=()=>{}) {
-  const groups=new Map(),answers=[]
+  const groups=new Map(),answers=[],contexts=bio.contexts(items)
   for(const item of items){
-    const id=JSON.stringify([item.input.claim,item.input.url,item.input.query])
+    const id=JSON.stringify([item.input.claim,item.input.url,item.input.query,contexts.get(item),contexts.has(item)?item.line:null])
     if(!groups.has(id))groups.set(id,[])
     groups.get(id).push(item)
   }
@@ -375,10 +418,11 @@ async function scanClaims(items,checkOne,signal,progress=()=>{}) {
       const group=jobs.next().value
       if(!group)return
       let outcome
-      try{outcome={result:await checkOne(group[0].input)}}
+      const context=contexts.get(group[0])
+      try{outcome={result:await checkOne(context?{...group[0].input,context}:group[0].input)}}
       catch(e){outcome={error:e.message||'Could not complete this check.'}}
       if(signal.aborted)return
-      for(const item of group)answers.push({item,...outcome})
+      for(const item of group)answers.push({item,context:contexts.get(item),...outcome})
       progress(answers.length,items.length,outcome.error?'failed':outcome.result?.verdict==='unclear'?'unclear':'done')
     }
   }
@@ -388,7 +432,7 @@ async function scanClaims(items,checkOne,signal,progress=()=>{}) {
   signal.addEventListener('abort',release,{once:true})
   try{await Promise.race([stopped,Promise.all([work(),work()])])}
   finally{signal.removeEventListener('abort',release)}
-  return answers.slice().sort((a,b)=>a.item.line-b.item.line||a.item.start-b.item.start)
+  return bio.reconcile(answers.slice().sort((a,b)=>a.item.line-b.item.line||a.item.start-b.item.start))
 }
 function batchEdits(snapshot,selected,date){
   const source=snapshot.split('\n'),lines=source.slice()
@@ -404,4 +448,29 @@ function batchEdits(snapshot,selected,date){
   return lines.join('\n')
 }
 
-module.exports={passagePlan,checkable,passageChoices,scanClaims,batchEdits,ranked,autoCheck,proposal,correction,searchQuery,discover,parse,check,verify,block,replacement,states,waitForRun,fullPassage}
+function editorSelection(lines,from,line,raw){
+  const fenced=lines.slice(0,line+1).filter(l=>/^\s*(?:\x60{3}|~~~)/.test(l)).length%2
+  const inside=lines.slice(0,from.line).filter(l=>/^\s*(?:\x60{3}|~~~)/.test(l)).length%2
+  const mixed=raw.trim().includes('\n')
+  const protectedLine=n=>/^\s*(?:>|\|)/.test(lines[n])
+  const inHeader=lines[0]==='---'&&!lines.slice(1,from.line+1).some(s=>/^(---|\.\.\.)\s*$/.test(s))
+  const unsafe=inside||(!mixed&&(fenced||protectedLine(line)))||
+    (from.ch>0&&protectedLine(from.line))||(inHeader&&(!mixed||from.line>0||from.ch>0))
+  const chosen=raw.trim()||lines[line]
+  const start=raw.trim()?from.ch+raw.indexOf(chosen):0
+  const rawPrefix=raw.slice(0,Math.max(0,raw.indexOf(chosen)))
+  const skip=rawPrefix.split('\n').length-1
+  const range={base:from.line+skip,start:skip?rawPrefix.split('\n').at(-1).length:start,end:start+chosen.length}
+  return {raw:chosen,line:unsafe?null:line,selected:!!raw.trim(),range}
+}
+// Reuse only identical public metadata reads, only during this check.
+function sharedReads(){
+  const cache=new Map()
+  return request=>(url,body)=>{
+    const target=body?.urls?.[0]
+    if(body?.urls?.length!==1||!/^https:\/\/(?:api\.github\.com\/repos|raw\.githubusercontent\.com)\//.test(target))return request(url,body)
+    if(!cache.has(target))cache.set(target,Promise.resolve(request(url,body)).catch(e=>{cache.delete(target);throw e}))
+    return cache.get(target)
+  }
+}
+module.exports={sharedReads,protectedReport,editorSelection,passagePlan,checkable,passageChoices,scanClaims,batchEdits,ranked,autoCheck,proposal,correction,searchQuery,discover,parse,check,verify,block,replacement,states,waitForRun,fullPassage}

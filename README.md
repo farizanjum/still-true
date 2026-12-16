@@ -1,6 +1,6 @@
 ![Still True? TinyFish × Obsidian. Fact-check your notes on the live web.](docs/banner.png)
 
-**[Download Still True? 1.5.2](https://github.com/farizanjum/still-true/releases/download/1.5.2/still-true-1.5.2.zip)** · [Watch the 77-second demo (MP4)](https://github.com/farizanjum/still-true/releases/download/1.5.2/still-true-demo.mp4) · [Try a sample note](examples/London%20workshop.md) · [Release notes](https://github.com/farizanjum/still-true/releases/tag/1.5.2)
+**[Download Still True? 1.5.3](https://github.com/farizanjum/still-true/releases/download/1.5.3/still-true-1.5.3.zip)** · [Watch the 77-second demo (MP4)](https://github.com/farizanjum/still-true/releases/download/1.5.2/still-true-demo.mp4) · [Try a sample note](examples/London%20workshop.md) · [Release notes](https://github.com/farizanjum/still-true/releases/tag/1.5.3)
 
 Highlight a sentence or a whole note in Obsidian. TinyFish finds and reads live sources, even if you never saved a link. Check the quote, choose the corrections you trust and leave the rest of your writing alone.
 
@@ -16,7 +16,7 @@ I wanted to check that one number without leaving my notes. Obsidian already kno
 
 You need **Obsidian desktop 1.11.4 or newer**, internet access and a TinyFish account. The **72 MB install ZIP** includes the model, tokenizer and runtime (about 108 MB installed). There’s no second download on first use. You can skip Node.js, Python and the terminal.
 
-1. Download **[still-true-1.5.2.zip](https://github.com/farizanjum/still-true/releases/download/1.5.2/still-true-1.5.2.zip)** and unzip it. GitHub's automatic “Source code” archives are for developers and lack the bundled model and runtime.
+1. Download **[still-true-1.5.3.zip](https://github.com/farizanjum/still-true/releases/download/1.5.3/still-true-1.5.3.zip)** and unzip it. GitHub's automatic “Source code” archives are for developers and lack the bundled model and runtime.
 2. Open your vault folder in File Explorer or Finder. Open `.obsidian`, then `plugins`. Create `plugins` if missing. To see hidden folders, use **View → Show → Hidden items** on Windows or **Cmd + Shift + .** in Finder.
 3. Copy the entire unzipped `still-true` folder into `plugins`. Check the folder layout below.
 4. Restart Obsidian. In **Settings → Community plugins**, turn on community plugins if prompted, then enable **Still True?** under installed plugins. Only enable plugins you trust.
@@ -68,6 +68,25 @@ Try the [London workshop note](examples/London%20workshop.md) from the video. It
 - Expand **Evidence** and open the source links. Eligible corrections start selected. Untick any you disagree with and click **Apply changes** once. **Keep original** leaves the note alone. If the note changed while you waited, run the check again.
 
 More examples include a [500-word mixed note](examples/Friday%20demo%20night.md), a [developer handoff](examples/Project%20setup.md) and a [travel budget](examples/London%20in%20spring.md). They contain deliberate errors. Live results can change.
+
+### Try a GitHub project
+
+Paste these deliberately incorrect lines into Obsidian. Select all four and run **Fact check**.
+
+```text
+farizanjum/still-true is written primarily in Python.
+The default branch of farizanjum/still-true is master.
+farizanjum/still-true requires Obsidian 1.0.0 or newer.
+farizanjum/still-true is a private repository.
+```
+
+TinyFetch reads the [public GitHub metadata](https://api.github.com/repos/farizanjum/still-true) and [Obsidian manifest](manifest.json). The plugin compares individual fields. It can also check star counts and the manifest version. Use the exact public `owner/repository` name. It doesn't inspect a private repo or infer how arbitrary code behaves.
+
+### Review a long article
+
+Start with **Show skipped** to see why a sentence was left out. The plugin keeps blockquotes and likely credential details out of automatic checks. Treat unverified timelines and quotes as manual checks. A current team listing and an older article can describe different people. When the sources connect a launch to a former executive, you can inspect both before accepting a name and tense change.
+
+With **Auto** and a Groq key, **Refine with Groq** sends up to 24 selected borderline sentences for a second pass before searching. It can untick rows. Review the checkboxes before starting TinyFish. A failed refinement leaves your choices in place.
 
 ## What runs on my computer?
 
