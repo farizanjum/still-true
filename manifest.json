@@ -1,0 +1,9 @@
+{
+  "id": "still-true",
+  "name": "Still True?",
+  "version": "1.5.2",
+  "minAppVersion": "1.11.4",
+  "description": "Check a claim with TinyFish. Find sources automatically, review the correction, and decide what to keep.",
+  "author": "Fariz Anjum",
+  "isDesktopOnly": true
+}

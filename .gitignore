@@ -1,0 +1,11 @@
+.env*
+node_modules/
+.obsidian/
+data.json
+*.log
+.DS_Store
+model/
+__pycache__/
+.cache/
+dist/
+main.js
